@@ -159,28 +159,54 @@ jobs:
 
       # Mint a short-lived GitHub OIDC token for audience kubehub-example
       # (matches spec.authentication.oidcProviders[0] in
-      # config/cluster_spec.json; requires `id-token: write` above) and use
-      # it as the kubectl bearer token. Acquired immediately before apply
-      # because GitHub OIDC tokens expire ~10 minutes after issue.
-      # On the `main` ref the token maps to subject user
-      # github:prod:kubehub-io/example, which cluster_spec.json binds to
-      # the admin ClusterRole in the default namespace.
+      # config/cluster_spec.json; requires `id-token: write` above), inspect
+      # and print its claims, then use it as the kubectl bearer token —
+      # following haitch/jwtInspector's tokenTest workflow (Get Id Token ->
+      # Token Inspect -> print claims -> kubectl). The inspector logs the
+      # full header + payload; the print step below highlights the claims
+      # cluster_spec.json validates/maps on. Expected:
+      #   iss = https://token.actions.githubusercontent.com
+      #   aud = kubehub-example
+      #   sub = repo:kubehub-io@294960805/example@1491030707
+      #   ref = refs/heads/main (-> user github:prod:kubehub-io/example,
+      #          bound to the admin ClusterRole in `default`)
+      # Acquired immediately before apply because GitHub OIDC tokens
+      # expire ~10 minutes after issue. The raw token is never printed;
+      # it is passed to kubectl via env and masked in the apply step.
+      - name: Get Id Token
+        uses: actions/github-script@v9
+        id: idtoken
+        with:
+          script: |
+            const id_token = await core.getIDToken('kubehub-example')
+            core.setOutput('id_token', id_token)
+            core.info(`GitHub OIDC token length: ${id_token.length}`)
+
+      - name: Token Inspect
+        id: tokenInspect
+        uses: haitch/jwtInspector@v0.3.0
+        with:
+          token: ${{ steps.idtoken.outputs.id_token }}
+
+      - name: Print token claims
+        run: |
+          echo "Issuer:     ${{ steps.tokenInspect.outputs.issuer }}"
+          echo "Subject:    ${{ steps.tokenInspect.outputs.subject }}"
+          echo "Audience:   ${{ steps.tokenInspect.outputs.audience }}"
+          echo "ref:        ${{ steps.tokenInspect.outputs.claim_ref }}"
+          echo "repository: ${{ steps.tokenInspect.outputs.claim_repository }}"
+          echo "event_name: ${{ steps.tokenInspect.outputs.claim_event_name }}"
+          echo "actor:      ${{ steps.tokenInspect.outputs.claim_actor }}"
+
       - name: Apply example webserver
         run: |
-          oidc_response="$(curl -fsSL \
-            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=kubehub-example")"
-          github_token="$(printf '%s' "$oidc_response" | jq -r '.value')"
-          if [ -z "$github_token" ] || [ "$github_token" = "null" ]; then
-            echo "::error::Failed to acquire GitHub OIDC token for audience kubehub-example"
-            exit 1
-          fi
-          echo "::add-mask::$github_token"
-          kubectl --server "$KUBEHUB_API_SERVER" --token "$github_token" \
+          echo "::add-mask::$ID_TOKEN"
+          kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true apply -f config/example_webserver.yaml
-          kubectl --server "$KUBEHUB_API_SERVER" --token "$github_token" \
+          kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true get pods,deployments,services,hubhttproutes -n default
         env:
+          ID_TOKEN: ${{ steps.idtoken.outputs.id_token }}
           KUBEHUB_API_SERVER: ${{ steps.cluster.outputs.server }}
 
       # kubehubcli has no `cluster delete` command; `destroy` is the teardown
