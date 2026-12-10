@@ -1,7 +1,16 @@
 name: example
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      cleanup:
+        description: 'When to delete the Kubehub cluster and VM at the end of the run'
+        type: choice
+        default: always
+        required: true
+        options:
+          - always      # delete even on failure (default; prevents leaks)
+          - on-success  # delete only if all earlier steps succeeded
 
 # Least-privilege GITHUB_TOKEN: this workflow only reads the repo (checkout)
 # and authenticates to external services with its own PAT secrets.
@@ -215,12 +224,18 @@ jobs:
       # to run from any other host, so the cluster is destroyed from inside
       # the VM *before* the VM itself is deleted below.
       # --yes skips kubehubcli's interactive confirmation prompts (no TTY in CI).
-      # Both teardown steps use `if: always()` so they run even when an
-      # earlier step failed — without it GitHub skips them and the cluster
-      # and VM leak. (If the VM was never created they simply fail on an
+      # Teardown is configurable via the `cleanup` workflow_dispatch input
+      # (see top of file; default `always`):
+      #   always     -> both steps run unconditionally (incl. after failure
+      #                 or cancellation) so nothing leaks
+      #   on-success -> both steps run only if all earlier steps succeeded
+      # (If the VM was never created the delete steps simply fail on an
       # already-failed job; that is preferable to leaking resources.)
       - name: Delete Kubehub cluster
-        if: always()
+        id: delete-cluster
+        if: >-
+          ${{ (inputs.cleanup == 'always' && always()) ||
+              (inputs.cleanup == 'on-success' && success()) }}
         run: |
           instabox exec "$VM_NAME" --timeout 600 --stream \
             --env Kubehub_TOKEN="$Kubehub_TOKEN" \
@@ -231,7 +246,14 @@ jobs:
           Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
 
       - name: Delete VM
-        if: always()
+        # Same cleanup condition as Delete Kubehub cluster, plus: in
+        # on-success mode still delete the VM if the cluster delete just
+        # failed (by then success() is false, which would otherwise leak
+        # the VM).
+        if: >-
+          ${{ (inputs.cleanup == 'always' && always()) ||
+              (inputs.cleanup == 'on-success' &&
+                (success() || steps.delete-cluster.outcome == 'failure')) }}
         run: instabox rm "$VM_NAME" --yes
         env:
           INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
