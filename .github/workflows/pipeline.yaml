@@ -1,0 +1,205 @@
+name: example
+
+on:
+  workflow_dispatch: {}
+
+# Least-privilege GITHUB_TOKEN: this workflow only reads the repo (checkout)
+# and authenticates to external services with its own PAT secrets.
+# `id-token: write` additionally allows minting a GitHub OIDC token for
+# audience kubehub-example, used as the kubectl bearer token below.
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
+  VM_NAME: vm-${{ github.run_number }}
+  KUBEHUB_CLUSTER_NAME: cluster-${{ github.run_number }}
+
+jobs:
+  create-vm:
+    name: Create instabox VM
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Verify required secrets
+        run: |
+          missing=0
+          if [ -z "${{ secrets.Kubehub_TOKEN }}" ]; then
+            echo "::error::Secret Kubehub_TOKEN is not set"
+            missing=1
+          fi
+          if [ -z "${{ secrets.Instabox_TOKEN }}" ]; then
+            echo "::error::Secret Instabox_TOKEN is not set"
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            echo "Set both secrets in the repository settings, then re-run this workflow."
+            exit 1
+          fi
+          echo "All required secrets are present."
+          if [ ! -f "config/cluster_spec.json" ]; then
+            echo "::error::Cluster spec not found: config/cluster_spec.json"
+            exit 1
+          fi
+          if [ ! -f "config/example_webserver.yaml" ]; then
+            echo "::error::Example webserver manifest not found: config/example_webserver.yaml"
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+          # No lockfile in this repo: the install below is a global CLI
+          # install (`npm install -g`), not `npm ci`, so there is nothing
+          # for setup-node's npm cache to key on.
+          package-manager-cache: false
+
+      - name: Install instabox CLI
+        run: npm install -g instabox@latest
+
+      - name: Install kubehubcli on runner
+        run: |
+          ARCH="$(uname -m | sed 's/aarch64/arm64/')"
+          sudo curl -fsSL -o /usr/bin/kubehubcli \
+            "https://github.com/kubehub-io/cli/releases/latest/download/cli_Linux_${ARCH}"
+          sudo chmod +x /usr/bin/kubehubcli
+          kubehubcli --version
+
+      - name: Create Kubehub cluster
+        run: |
+          # config/cluster_spec.json templates .metadata.name as
+          # ${KUBEHUB_CLUSTER_NAME}; render it to this run's cluster name.
+          sed "s|\${KUBEHUB_CLUSTER_NAME}|${KUBEHUB_CLUSTER_NAME}|g" \
+            config/cluster_spec.json > /tmp/cluster_spec.json
+
+          kubehubcli cluster create --from-json /tmp/cluster_spec.json --reconcile --verbose --token "$Kubehub_TOKEN"
+        env:
+          Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
+
+      - name: "Create Linux VM (medium: 4 vCPU / 8 GiB)"
+        run: |
+          instabox create --name "$VM_NAME" --vcpus 4 --mem-mib 8192
+        env:
+          INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
+
+      - name: Install kubehubcli in VM
+        run: |
+          instabox exec "$VM_NAME" --timeout 120 --stream -- bash -lc 'ARCH="$(uname -m | sed "s/aarch64/arm64/")"; sudo curl -fsSL -o /usr/bin/kubehubcli "https://github.com/kubehub-io/cli/releases/latest/download/cli_Linux_${ARCH}"; sudo chmod +x /usr/bin/kubehubcli; kubehubcli --version'
+        env:
+          INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
+
+      # --yes skips kubehubcli's interactive confirmation prompt (no TTY in CI).
+      # --timeout 600 is the instabox exec maximum; joining installs node software.
+      - name: Join VM to Kubehub cluster
+        run: |
+          instabox exec "$VM_NAME" --timeout 600 --stream \
+            --env Kubehub_TOKEN="$Kubehub_TOKEN" \
+            --env KUBEHUB_CLUSTER_NAME="$KUBEHUB_CLUSTER_NAME" \
+            -- bash -lc 'sudo kubehubcli node join --cluster "$KUBEHUB_CLUSTER_NAME" --device-mode --token "$Kubehub_TOKEN" --yes'
+        env:
+          INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
+          Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
+
+      - name: Show created machines
+        run: instabox ls
+        env:
+          INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
+
+      - name: Sleep for 5 minutes
+        run: |
+          echo "Sleeping for 5 minutes"
+          sleep 300
+
+      # Everything from here to the teardown steps talks to the live cluster,
+      # so it must run before "Delete Kubehub cluster" below.
+      - name: Setup kubectl
+        run: |
+          ARCH="$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
+          KUBECTL_VERSION="$(curl -fsSL https://dl.k8s.io/release/stable.txt)"
+          curl -fsSL -o /tmp/kubectl \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl"
+          sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
+          kubectl version --client
+
+      # `kubehubcli cluster create` prints only a success line and
+      # `cluster info` logs via slog, so neither gives parseable JSON.
+      # Read status.publicDns straight from the Kubehub API the CLI itself
+      # uses (GET /apis/v202611/clusters/{name} on api.kubehub.io; see
+      # pkg/clientlib/v202611 in kubehub-io/cli). The field spelling varies
+      # (publicDns in the API client vs publicDNS/publicFQDN), so accept
+      # any of them. publicDns is populated asynchronously after creation,
+      # hence the polling loop.
+      - name: Get cluster public FQDN
+        id: cluster
+        run: |
+          fqdn=""
+          for attempt in $(seq 1 20); do
+            fqdn="$(curl -fsSL -H "Authorization: Bearer $Kubehub_TOKEN" \
+              "https://api.kubehub.io/apis/v202611/clusters/${KUBEHUB_CLUSTER_NAME}" \
+              | jq -r '.status.publicFQDN // .status.publicDNS // .status.publicDns // empty' || true)"
+            if [ -n "$fqdn" ]; then
+              break
+            fi
+            echo "Attempt ${attempt}: cluster public FQDN not set yet; retrying in 15s..."
+            sleep 15
+          done
+          if [ -z "$fqdn" ]; then
+            echo "::error::Cluster $KUBEHUB_CLUSTER_NAME has no public FQDN (status.publicDns) after polling"
+            exit 1
+          fi
+          echo "Cluster public FQDN: $fqdn"
+          echo "server=https://${fqdn}:6443" >> "$GITHUB_OUTPUT"
+        env:
+          Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
+
+      # Mint a short-lived GitHub OIDC token for audience kubehub-example
+      # (matches spec.authentication.oidcProviders[0] in
+      # config/cluster_spec.json; requires `id-token: write` above) and use
+      # it as the kubectl bearer token. Acquired immediately before apply
+      # because GitHub OIDC tokens expire ~10 minutes after issue.
+      # On the `main` ref the token maps to subject user
+      # github:prod:kubehub-io/example, which cluster_spec.json binds to
+      # the admin ClusterRole in the default namespace.
+      - name: Apply example webserver
+        run: |
+          oidc_response="$(curl -fsSL \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=kubehub-example")"
+          github_token="$(printf '%s' "$oidc_response" | jq -r '.value')"
+          if [ -z "$github_token" ] || [ "$github_token" = "null" ]; then
+            echo "::error::Failed to acquire GitHub OIDC token for audience kubehub-example"
+            exit 1
+          fi
+          echo "::add-mask::$github_token"
+          kubectl --server "$KUBEHUB_API_SERVER" --token "$github_token" \
+            --insecure-skip-tls-verify=true apply -f config/example_webserver.yaml
+          kubectl --server "$KUBEHUB_API_SERVER" --token "$github_token" \
+            --insecure-skip-tls-verify=true get pods,deployments,services,hubhttproutes -n default
+        env:
+          KUBEHUB_API_SERVER: ${{ steps.cluster.outputs.server }}
+
+      # kubehubcli has no `cluster delete` command; `destroy` is the teardown
+      # path. It must run on the joined node itself (it resets the node,
+      # deletes the node registration, then deletes the cluster) and refuses
+      # to run from any other host, so the cluster is destroyed from inside
+      # the VM *before* the VM itself is deleted below.
+      # --yes skips kubehubcli's interactive confirmation prompts (no TTY in CI).
+      - name: Delete Kubehub cluster
+        run: |
+          instabox exec "$VM_NAME" --timeout 600 --stream \
+            --env Kubehub_TOKEN="$Kubehub_TOKEN" \
+            --env KUBEHUB_CLUSTER_NAME="$KUBEHUB_CLUSTER_NAME" \
+            -- bash -lc 'kubehubcli destroy --cluster "$KUBEHUB_CLUSTER_NAME" --device-mode --token "$Kubehub_TOKEN" --yes'
+        env:
+          INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
+          Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
+
+      - name: Delete VM
+        run: instabox rm "$VM_NAME" --yes
+        env:
+          INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
