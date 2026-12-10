@@ -215,7 +215,12 @@ jobs:
       # to run from any other host, so the cluster is destroyed from inside
       # the VM *before* the VM itself is deleted below.
       # --yes skips kubehubcli's interactive confirmation prompts (no TTY in CI).
+      # Both teardown steps use `if: always()` so they run even when an
+      # earlier step failed — without it GitHub skips them and the cluster
+      # and VM leak. (If the VM was never created they simply fail on an
+      # already-failed job; that is preferable to leaking resources.)
       - name: Delete Kubehub cluster
+        if: always()
         run: |
           instabox exec "$VM_NAME" --timeout 600 --stream \
             --env Kubehub_TOKEN="$Kubehub_TOKEN" \
@@ -226,6 +231,7 @@ jobs:
           Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
 
       - name: Delete VM
+        if: always()
         run: instabox rm "$VM_NAME" --yes
         env:
           INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
