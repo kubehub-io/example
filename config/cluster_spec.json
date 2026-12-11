@@ -54,7 +54,7 @@
           {
             "name":      "github-user-binding",
             "namespace": "default",
-            "roleRef":   {"kind": "ClusterRole", "name": "admin"},
+            "roleRef":   {"kind": "ClusterRole", "name": "cluster-admin"},
             "subjects": [
               {
                 "kind": "User",
