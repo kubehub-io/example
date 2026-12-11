@@ -31,7 +31,7 @@
             },
             "claimValidationRules": [
               {
-                "expression": "claims.sub == \"repo:kubehub-io@294960805/example@1491030707\"",
+                "expression": "claims.sub.startsWith(\"repo:kubehub-io@294960805/example@1491030707\")",
                 "message":    "unexpected GitHub subject"
               }
             ],

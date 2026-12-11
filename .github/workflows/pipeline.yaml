@@ -80,13 +80,26 @@ jobs:
           kubehubcli --version
 
       - name: Create Kubehub cluster
+        id: cluster
         run: |
           # config/cluster_spec.json templates .metadata.name as
           # ${KUBEHUB_CLUSTER_NAME}; render it to this run's cluster name.
           sed "s|\${KUBEHUB_CLUSTER_NAME}|${KUBEHUB_CLUSTER_NAME}|g" \
             config/cluster_spec.json > /tmp/cluster_spec.json
-
-          kubehubcli cluster create --from-json /tmp/cluster_spec.json --reconcile --verbose --token "$Kubehub_TOKEN"
+          # --reconcile: on 409 (re-run) merge the spec onto the existing
+          # cluster. --wait -o json (kubehubcli >= v0.6.5): poll until
+          # status.publicDns is populated (10m timeout), then emit only
+          # the Cluster JSON on stdout.
+          kubehubcli cluster create --from-json /tmp/cluster_spec.json --reconcile --wait -o json --verbose --token "$Kubehub_TOKEN" \
+            > /tmp/cluster.json
+          fqdn="$(jq -r '.status.publicDns // empty' /tmp/cluster.json)"
+          if [ -z "$fqdn" ]; then
+            echo "::error::cluster create did not return status.publicDns"
+            cat /tmp/cluster.json
+            exit 1
+          fi
+          echo "Cluster public FQDN: $fqdn"
+          echo "server=https://${fqdn}:6443" >> "$GITHUB_OUTPUT"
         env:
           Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
 
@@ -135,37 +148,6 @@ jobs:
           sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
           kubectl version --client
 
-      # `kubehubcli cluster create` prints only a success line and
-      # `cluster info` logs via slog, so neither gives parseable JSON.
-      # Read status.publicDns straight from the Kubehub API the CLI itself
-      # uses (GET /apis/v202611/clusters/{name} on api.kubehub.io; see
-      # pkg/clientlib/v202611 in kubehub-io/cli). The field spelling varies
-      # (publicDns in the API client vs publicDNS/publicFQDN), so accept
-      # any of them. publicDns is populated asynchronously after creation,
-      # hence the polling loop.
-      - name: Get cluster public FQDN
-        id: cluster
-        run: |
-          fqdn=""
-          for attempt in $(seq 1 20); do
-            fqdn="$(curl -fsSL -H "Authorization: Bearer $Kubehub_TOKEN" \
-              "https://api.kubehub.io/apis/v202611/clusters/${KUBEHUB_CLUSTER_NAME}" \
-              | jq -r '.status.publicFQDN // .status.publicDNS // .status.publicDns // empty' || true)"
-            if [ -n "$fqdn" ]; then
-              break
-            fi
-            echo "Attempt ${attempt}: cluster public FQDN not set yet; retrying in 15s..."
-            sleep 15
-          done
-          if [ -z "$fqdn" ]; then
-            echo "::error::Cluster $KUBEHUB_CLUSTER_NAME has no public FQDN (status.publicDns) after polling"
-            exit 1
-          fi
-          echo "Cluster public FQDN: $fqdn"
-          echo "server=https://${fqdn}:6443" >> "$GITHUB_OUTPUT"
-        env:
-          Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
-
       # Mint a short-lived GitHub OIDC token for audience kubehub-example
       # (matches spec.authentication.oidcProviders[0] in
       # config/cluster_spec.json; requires `id-token: write` above), inspect
@@ -210,9 +192,9 @@ jobs:
       - name: Apply example webserver
         run: |
           echo "::add-mask::$ID_TOKEN"
-          kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
+          kubectl -v 6 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true apply -f config/example_webserver.yaml
-          kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
+          kubectl -v 6 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true get pods,deployments,services,hubhttproutes -n default
         env:
           ID_TOKEN: ${{ steps.idtoken.outputs.id_token }}
