@@ -26,11 +26,6 @@ on:
         description: 'Provision a new VM for the test run (false in prod: skip all VM operations)'
         type: boolean
         required: true
-      skip_cleanup:
-        description: 'Keep the VM at the end of the run for manual testing/debugging (test only; automation must leave this false)'
-        type: boolean
-        required: false
-        default: false
     secrets:
       Kubehub_TOKEN:
         required: true
@@ -243,23 +238,22 @@ jobs:
             echo "- kubehubcli version: $(kubehubcli --version)"
             echo "- Cluster: \`${KUBEHUB_CLUSTER_NAME}\` (${{ steps.cluster.outputs.server }})"
             echo "- VM provisioned: ${{ inputs.provision_vm }}"
-            echo "- Cleanup skipped (env kept): ${{ inputs.skip_cleanup }}"
+            echo "- Cleanup: always (test cluster + VM deleted at teardown)"
             echo "- Scenarios passed: cluster reconcile+wait, webserver apply+rollout"
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Teardown policy (test pipeline only; skipped when
       # provision_vm=false): the cluster is KEPT across runs and reused
       # (next run reconciles/waits on it); only the node is deleted and
-      # the VM recreated each run. Automation always tears down
-      # node+VM (always(), including after failure/cancellation) unless
-      # a human sets skip_cleanup=true on manual dispatch to keep them
-      # for testing/debugging. Reset inside the VM also deregisters
+      # the VM recreated each run. Cleanup always runs: node+VM teardown
+      # uses always() (including after failure/cancellation) with no
+      # opt-out, so runs never leak resources. Reset inside the VM also deregisters
       # the node via the API; the runner-side node delete is a
       # best-effort backstop. Teardown commands are best-effort
       # (|| true) so they never mask the original job result; a
       # leftover VM is removed by the next run's pre-clean step.
       - name: Delete node and VM (keep cluster)
-        if: ${{ inputs.provision_vm && !inputs.skip_cleanup && always() }}
+        if: ${{ inputs.provision_vm && always() }}
         run: |
           instabox exec "$VM_NAME" --timeout 300 --stream \
             --env Kubehub_TOKEN="$Kubehub_TOKEN" \
@@ -281,9 +275,9 @@ jobs:
       # cluster's etag in If-Match and forceDelete=true (bypasses the
       # node/app-ingress deletion checks). Best-effort like the teardown
       # above. Test only (provision_vm=true); prod's cluster is never
-      # deleted. skip_cleanup also keeps the test cluster for debugging.
+      # deleted. Cleanup is unconditional in test mode (always()).
       - name: Delete test cluster
-        if: ${{ inputs.provision_vm && !inputs.skip_cleanup && always() }}
+        if: ${{ inputs.provision_vm && always() }}
         run: |
           etag="$(curl -fsSL -H "Authorization: Bearer $Kubehub_TOKEN" \
             "https://api.kubehub.io/apis/v202611/clusters/${KUBEHUB_CLUSTER_NAME}" \
