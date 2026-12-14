@@ -220,6 +220,16 @@ jobs:
       - name: Apply example webserver
         run: |
           echo "::add-mask::$ID_TOKEN"
+          # Diagnostics before applying (non-fatal: the namespaced binding
+          # may not allow cluster-scoped node lists / all-namespace pods).
+          echo "Cluster nodes:"
+          kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
+            --insecure-skip-tls-verify=true get nodes -o wide \
+            || echo "::warning::kubectl get nodes failed"
+          echo "Pods (all namespaces):"
+          kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
+            --insecure-skip-tls-verify=true get pods -A -o wide \
+            || echo "::warning::kubectl get pods -A failed"
           kubectl -v 6 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true apply -f config/example_webserver.yaml
           kubectl -v 6 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \

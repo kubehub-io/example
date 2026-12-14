@@ -9,6 +9,12 @@ on:
   pull_request:
   workflow_dispatch: {}
 
+# Serialize test runs: parallel runs would each hold a numbered cluster
+# against the owner's cluster quota.
+concurrency:
+  group: test
+  cancel-in-progress: false
+
 permissions:
   contents: read
   id-token: write
