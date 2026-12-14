@@ -18,6 +18,7 @@ jobs:
     uses: ./.github/workflows/reusable-pipeline.yaml
     with:
       cluster_name: ${{ secrets.CLUSTER_NAME }}
+      rbac_subject: github:prod:${{ github.repository }}
       provision_vm: false
     secrets:
       Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}

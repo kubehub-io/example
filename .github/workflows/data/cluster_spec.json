@@ -62,11 +62,7 @@
             "subjects": [
               {
                 "kind": "User",
-                "name": "github:prod:kubehub-io/example"
-              },
-              {
-                "kind": "User",
-                "name": "github:test:kubehub-io/example"
+                "name": "${KUBEHUB_RBAC_SUBJECT}"
               }
             ]
           }

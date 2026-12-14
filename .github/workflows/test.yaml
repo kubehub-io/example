@@ -24,6 +24,7 @@ jobs:
     uses: ./.github/workflows/reusable-pipeline.yaml
     with:
       cluster_name: cluster-e2e-${{ github.run_number }}
+      rbac_subject: github:test:${{ github.repository }}
       vm_name: vm-e2e-${{ github.run_number }}
       provision_vm: true
       skip_cleanup: ${{ inputs.skip_cleanup || false }}
