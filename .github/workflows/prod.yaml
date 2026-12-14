@@ -1,0 +1,25 @@
+name: prod
+
+# Prod pipeline: on pushes to main (and manual dispatch). Reconciles the
+# persistent real cluster named by the CLUSTER_NAME secret and applies
+# the example webserver; no VM operations are performed.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  prod:
+    uses: ./.github/workflows/reusable-pipeline.yaml
+    with:
+      cluster_name: ${{ secrets.CLUSTER_NAME }}
+      rbac_subject: github:prod:${{ github.repository }}
+      cni: cilium
+      provision_vm: false
+    secrets:
+      Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}

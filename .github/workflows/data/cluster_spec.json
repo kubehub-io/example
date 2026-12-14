@@ -6,7 +6,10 @@
     "spec": {
       "region": "us-west-2",
       "network": {
-        "cni": "flannel"
+        "podCIDR": "10.10.0.0/16",
+        "serviceCIDR": "10.20.0.0/16",
+        "kubeDNSServiceIP": "10.20.0.10",
+        "cni": "${KUBEHUB_CNI}"
       },
       "storageProfile": {
         "backend": "local-path-provisioner"
@@ -16,8 +19,10 @@
       },
       "managedControllerProfile": {
         "enabledControllers": [
+          "clustersettings",
           "cnpg",
-          "agent-sandbox"
+          "agent-sandbox",
+          "fluxcd"
         ]
       },
       "authentication": {
@@ -26,7 +31,7 @@
             "name": "github-integration",
             "issuer": {
               "url": "https://token.actions.githubusercontent.com", 
-              "audiences": ["kubehub-example"],
+              "audiences": ["${KUBEHUB_OIDC_AUDIENCE}"],
               "audienceMatchPolicy": "MatchAny"
             },
             "claimValidationRules": [
@@ -53,12 +58,11 @@
         "roleBindings": [
           {
             "name":      "github-user-binding",
-            "namespace": "default",
             "roleRef":   {"kind": "ClusterRole", "name": "cluster-admin"},
             "subjects": [
               {
                 "kind": "User",
-                "name": "github:prod:kubehub-io/example"
+                "name": "${KUBEHUB_RBAC_SUBJECT}"
               }
             ]
           }
