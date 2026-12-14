@@ -55,7 +55,7 @@
         ]
       },
       "authorization": {
-        "clusterRoleBindings": [
+        "roleBindings": [
           {
             "name":      "github-user-binding",
             "roleRef":   {"kind": "ClusterRole", "name": "cluster-admin"},
