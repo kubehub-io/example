@@ -273,3 +273,29 @@ jobs:
         env:
           INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
           Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
+
+      # Test clusters are numbered per run and never reused, so delete
+      # this run's cluster at teardown or they leak against the owner's
+      # cluster quota. The CLI has no cluster-delete command, so use the
+      # API directly: DELETE /apis/v202611/clusters/{name} with the
+      # cluster's etag in If-Match and forceDelete=true (bypasses the
+      # node/app-ingress deletion checks). Best-effort like the teardown
+      # above. Test only (provision_vm=true); prod's cluster is never
+      # deleted. skip_cleanup also keeps the test cluster for debugging.
+      - name: Delete test cluster
+        if: ${{ inputs.provision_vm && !inputs.skip_cleanup && always() }}
+        run: |
+          etag="$(curl -fsSL -H "Authorization: Bearer $Kubehub_TOKEN" \
+            "https://api.kubehub.io/apis/v202611/clusters/${KUBEHUB_CLUSTER_NAME}" \
+            | jq -r '.metadata.etag // empty' || true)"
+          if [ -z "$etag" ]; then
+            echo "::warning::Could not read etag for cluster $KUBEHUB_CLUSTER_NAME; skipping delete"
+            exit 0
+          fi
+          curl -fsSL -X DELETE \
+            -H "Authorization: Bearer $Kubehub_TOKEN" \
+            -H "If-Match: ${etag}" \
+            "https://api.kubehub.io/apis/v202611/clusters/${KUBEHUB_CLUSTER_NAME}?forceDelete=true" || true
+          echo "Deleted test cluster $KUBEHUB_CLUSTER_NAME"
+        env:
+          Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
