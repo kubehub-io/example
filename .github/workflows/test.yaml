@@ -1,0 +1,32 @@
+name: test
+
+# Test pipeline: on pull requests (and manual dispatch). Provisions a
+# brand-new cluster and VM per run, both with numbered names, so PRs
+# exercise the full create path. Manual dispatch can keep the VM at the
+# end of the run for debugging via skip_cleanup.
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      skip_cleanup:
+        description: 'Keep the VM at the end of the run for manual testing/debugging'
+        type: boolean
+        default: false
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  test:
+    uses: ./.github/workflows/reusable-pipeline.yaml
+    with:
+      cluster_name: cluster-e2e-${{ github.run_number }}
+      vm_name: vm-e2e-${{ github.run_number }}
+      provision_vm: true
+      skip_cleanup: ${{ inputs.skip_cleanup || false }}
+    secrets:
+      Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
+      Instabox_TOKEN: ${{ secrets.Instabox_TOKEN }}

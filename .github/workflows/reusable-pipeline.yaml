@@ -1,41 +1,52 @@
-name: example
+name: reusable-pipeline
+
+# Reusable pipeline behind test.yaml (PRs: fresh numbered cluster + VM)
+# and prod.yaml (main: persistent CLUSTER_NAME cluster, no VM ops).
+# Callers must grant: contents: read (checkout) and id-token: write
+# (minting a GitHub OIDC token for KUBEHUB_OIDC_AUDIENCE, used below as
+# the kubectl bearer token).
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      skip_cleanup:
-        description: 'Keep the VM and its joined node at the end of the run for manual testing/debugging (the cluster is always kept and reused; automation must leave this false)'
-        type: boolean
-        default: false
-        required: true
-      kubehubcli_ref:
-        description: 'kubehubcli ref in kubehub-io/cli to build and test (branch/tag/SHA); "latest" uses the official release binary'
+      cluster_name:
+        description: 'Cluster to reconcile: test passes a fresh numbered name per run, prod passes the CLUSTER_NAME secret value (persistent cluster)'
         type: string
-        default: latest
         required: true
-      kubehubcli_pr:
-        description: 'kubehubcli PR number this run tests (context only, optional)'
+      vm_name:
+        description: 'VM name (only used when provision_vm is true)'
         type: string
+        required: false
         default: ''
+      provision_vm:
+        description: 'Provision a new VM for the test run (false in prod: skip all VM operations)'
+        type: boolean
+        required: true
+      skip_cleanup:
+        description: 'Keep the VM at the end of the run for manual testing/debugging (test only; automation must leave this false)'
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      Kubehub_TOKEN:
+        required: true
+      Instabox_TOKEN:
         required: false
 
-# Least-privilege GITHUB_TOKEN: this workflow only reads the repo (checkout)
-# and authenticates to external services with its own PAT secrets.
-# `id-token: write` additionally allows minting a GitHub OIDC token for
-# audience kubehub-example, used as the kubectl bearer token below.
-permissions:
-  contents: read
-  id-token: write
-
 env:
-  INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
-  VM_NAME: vm-e2e-example
-  KUBEHUB_CLUSTER_NAME: cluster-e2e-example
-  KUBEHUBCLI_REF: ${{ inputs.kubehubcli_ref }}
+  # Cluster to reconcile (see cluster_name input above).
+  KUBEHUB_CLUSTER_NAME: ${{ inputs.cluster_name }}
+  # Only set when provision_vm is true (test); empty in prod.
+  VM_NAME: ${{ inputs.vm_name }}
+  # Single source of truth for the GitHub OIDC audience: substituted into
+  # cluster_spec.json's issuer audiences at reconcile time (same sed
+  # render as the cluster name) and passed to core.getIDToken() below,
+  # so the two can never mismatch. Change only here.
+  KUBEHUB_OIDC_AUDIENCE: kubehub-example
 
 jobs:
-  create-vm:
-    name: Create instabox VM
+  pipeline:
+    name: Pipeline
     runs-on: ubuntu-latest
 
     steps:
@@ -49,25 +60,25 @@ jobs:
             echo "::error::Secret Kubehub_TOKEN is not set"
             missing=1
           fi
-          if [ -z "${{ secrets.Instabox_TOKEN }}" ]; then
-            echo "::error::Secret Instabox_TOKEN is not set"
+          if [ -z "${{ inputs.cluster_name }}" ]; then
+            echo "::error::cluster_name input is empty"
+            missing=1
+          fi
+          if [ "${{ inputs.provision_vm }}" = "true" ] && [ -z "${{ secrets.Instabox_TOKEN }}" ]; then
+            echo "::error::Secret Instabox_TOKEN is not set (required when provision_vm=true)"
             missing=1
           fi
           if [ "$missing" -ne 0 ]; then
-            echo "Set both secrets in the repository settings, then re-run this workflow."
+            echo "Set all required secrets in the repository settings, then re-run this workflow."
             exit 1
           fi
           echo "All required secrets are present."
-          if [ ! -f "config/cluster_spec.json" ]; then
-            echo "::error::Cluster spec not found: config/cluster_spec.json"
+          if [ ! -f ".github/workflows/data/cluster_spec.json" ]; then
+            echo "::error::Cluster spec not found: .github/workflows/data/cluster_spec.json"
             exit 1
           fi
-          if [ ! -f "config/example_webserver.yaml" ]; then
-            echo "::error::Example webserver manifest not found: config/example_webserver.yaml"
-            exit 1
-          fi
-
       - name: Setup Node.js
+        if: inputs.provision_vm
         uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
@@ -77,39 +88,10 @@ jobs:
           package-manager-cache: false
 
       - name: Install instabox CLI
+        if: inputs.provision_vm
         run: npm install -g instabox@latest
 
-      - name: Checkout kubehubcli source
-        if: inputs.kubehubcli_ref != 'latest'
-        uses: actions/checkout@v7
-        with:
-          repository: kubehub-io/cli
-          ref: ${{ inputs.kubehubcli_ref }}
-          path: kubehubcli-src
-
-      - name: Setup Go for kubehubcli build
-        if: inputs.kubehubcli_ref != 'latest'
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6
-        with:
-          go-version: '1.26'
-
-      # Build both arches from the PR ref: the runner's arch for the
-      # cluster-create steps below, and the VM's arch (detected later)
-      # pushed into the VM with `instabox push`.
-      - name: Build kubehubcli from source (amd64 + arm64)
-        if: inputs.kubehubcli_ref != 'latest'
-        run: |
-          VERSION="$(git -C kubehubcli-src rev-parse --short HEAD)"
-          echo "Building kubehubcli from kubehub-io/cli@${VERSION} (ref: ${KUBEHUBCLI_REF})"
-          cd kubehubcli-src
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-X main.version=${VERSION}+ci" -o /tmp/kubehubcli_linux_amd64 ./cmd/kubehubcli
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "-X main.version=${VERSION}+ci" -o /tmp/kubehubcli_linux_arm64 ./cmd/kubehubcli
-          RUNNER_ARCH="$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
-          sudo install -m 0755 "/tmp/kubehubcli_linux_${RUNNER_ARCH}" /usr/bin/kubehubcli
-          kubehubcli --version
-
-      - name: Install kubehubcli on runner (official release)
-        if: inputs.kubehubcli_ref == 'latest'
+      - name: Install kubehubcli on runner
         run: |
           ARCH="$(uname -m | sed 's/aarch64/arm64/')"
           sudo curl -fsSL -o /usr/bin/kubehubcli \
@@ -117,15 +99,21 @@ jobs:
           sudo chmod +x /usr/bin/kubehubcli
           kubehubcli --version
 
-      - name: Create Kubehub cluster
+      # The cluster named by the cluster_name input is persistent:
+      # create it if absent, otherwise reconcile the spec onto it.
+      # (Test passes a fresh numbered name per run; prod passes the
+      # CLUSTER_NAME secret value.)
+      - name: Reconcile Kubehub cluster
         id: cluster
         run: |
-          # config/cluster_spec.json templates .metadata.name as
-          # ${KUBEHUB_CLUSTER_NAME}; render it to this run's cluster name.
-          sed "s|\${KUBEHUB_CLUSTER_NAME}|${KUBEHUB_CLUSTER_NAME}|g" \
-            config/cluster_spec.json > /tmp/cluster_spec.json
-          # --reconcile: on 409 (re-run) merge the spec onto the existing
-          # cluster. --wait -o json (kubehubcli >= v0.6.5): poll until
+          # .github/workflows/data/cluster_spec.json templates
+          # .metadata.name as ${KUBEHUB_CLUSTER_NAME} and the OIDC
+          # audience as ${KUBEHUB_OIDC_AUDIENCE}; render both (cluster
+          # name from the cluster_name input, audience from env above).
+          sed "s|\${KUBEHUB_CLUSTER_NAME}|${KUBEHUB_CLUSTER_NAME}|g; s|\${KUBEHUB_OIDC_AUDIENCE}|${KUBEHUB_OIDC_AUDIENCE}|g" \
+            .github/workflows/data/cluster_spec.json > /tmp/cluster_spec.json
+          # --reconcile: on 409 (cluster already exists) merge the spec
+          # onto it. --wait -o json (kubehubcli >= v0.6.5): poll until
           # status.publicDns is populated (10m timeout), then emit only
           # the Cluster JSON on stdout.
           kubehubcli cluster create --from-json /tmp/cluster_spec.json --reconcile --wait -o json --verbose --token "$Kubehub_TOKEN" \
@@ -140,58 +128,34 @@ jobs:
           echo "server=https://${fqdn}:6443" >> "$GITHUB_OUTPUT"
         env:
           Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
+
+      # VM provisioning: test pipeline only (provision_vm=true);
+      # prod skips every VM step below.
       - name: Remove leftover VM from previous run
+        if: inputs.provision_vm
         run: instabox rm "$VM_NAME" --yes || true
         env:
           INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
 
       - name: "Create Linux VM (medium: 4 vCPU / 8 GiB)"
+        if: inputs.provision_vm
         run: |
           instabox create --name "$VM_NAME" --vcpus 4 --mem-mib 8192
         env:
           INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
 
-      - name: Install kubehubcli in VM (official release)
-        if: inputs.kubehubcli_ref == 'latest'
+      - name: Install kubehubcli in VM
+        if: inputs.provision_vm
         run: |
           instabox exec "$VM_NAME" --timeout 120 --stream -- bash -lc 'ARCH="$(uname -m | sed "s/aarch64/arm64/")"; sudo curl -fsSL -o /usr/bin/kubehubcli "https://github.com/kubehub-io/cli/releases/latest/download/cli_Linux_${ARCH}"; sudo chmod +x /usr/bin/kubehubcli; kubehubcli --version'
         env:
           INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
 
-      # Push the binary built off the PR ref into the VM (lands in the
-      # VM user's $HOME), then install it from there.
-      - name: Install PR-built kubehubcli in VM
-        if: inputs.kubehubcli_ref != 'latest'
+      - name: Sleep for 2 minutes
+        if: inputs.provision_vm
         run: |
-          set -euo pipefail
-          VM_ARCH_RAW="$(instabox exec "$VM_NAME" -- uname -m)"
-          case "$VM_ARCH_RAW" in
-            x86_64) VM_ARCH=amd64 ;;
-            aarch64|arm64) VM_ARCH=arm64 ;;
-            *) echo "::error::unsupported VM arch: $VM_ARCH_RAW"; exit 1 ;;
-          esac
-          echo "VM arch: ${VM_ARCH_RAW} -> ${VM_ARCH}"
-          instabox push "$VM_NAME" "/tmp/kubehubcli_linux_${VM_ARCH}"
-          instabox exec "$VM_NAME" --timeout 120 --stream -- bash -lc "sudo install -m 0755 \"\$HOME/kubehubcli_linux_${VM_ARCH}\" /usr/bin/kubehubcli && kubehubcli --version"
-        env:
-          INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
-
-      # --yes skips kubehubcli's interactive confirmation prompt (no TTY in CI).
-      # --timeout 600 is the instabox exec maximum; joining installs node software.
-      - name: Join VM to Kubehub cluster
-        run: |
-          instabox exec "$VM_NAME" --timeout 600 --stream \
-            --env Kubehub_TOKEN="$Kubehub_TOKEN" \
-            --env KUBEHUB_CLUSTER_NAME="$KUBEHUB_CLUSTER_NAME" \
-            -- bash -lc 'sudo kubehubcli node join --cluster "$KUBEHUB_CLUSTER_NAME" --device-mode --token "$Kubehub_TOKEN" --yes'
-        env:
-          INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
-          Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
-
-      - name: Sleep for 5 minutes
-        run: |
-          echo "Sleeping for 5 minutes"
-          sleep 300
+          echo "Sleeping for 2 minutes"
+          sleep 120
       - name: Setup kubectl
         run: |
           ARCH="$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
@@ -201,28 +165,19 @@ jobs:
           sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
           kubectl version --client
 
-      # Mint a short-lived GitHub OIDC token for audience kubehub-example
-      # (matches spec.authentication.oidcProviders[0] in
-      # config/cluster_spec.json; requires `id-token: write` above), inspect
-      # and print its claims, then use it as the kubectl bearer token —
-      # following haitch/jwtInspector's tokenTest workflow (Get Id Token ->
-      # Token Inspect -> print claims -> kubectl). The inspector logs the
-      # full header + payload; the print step below highlights the claims
-      # cluster_spec.json validates/maps on. Expected:
-      #   iss = https://token.actions.githubusercontent.com
-      #   aud = kubehub-example
-      #   sub = repo:kubehub-io@294960805/example@1491030707
-      #   ref = refs/heads/main (-> user github:prod:kubehub-io/example,
-      #          bound to the admin ClusterRole in `default`)
-      # Acquired immediately before apply because GitHub OIDC tokens
-      # expire ~10 minutes after issue. The raw token is never printed;
-      # it is passed to kubectl via env and masked in the apply step.
       - name: Get Id Token
         uses: actions/github-script@v9
         id: idtoken
+        env:
+          KUBEHUB_OIDC_AUDIENCE: ${{ env.KUBEHUB_OIDC_AUDIENCE }}
         with:
           script: |
-            const id_token = await core.getIDToken('kubehub-example')
+            const audience = process.env.KUBEHUB_OIDC_AUDIENCE
+            if (!audience) {
+              throw new Error('KUBEHUB_OIDC_AUDIENCE env var is not set')
+            }
+            core.info(`Requesting GitHub OIDC token for audience: ${audience}`)
+            const id_token = await core.getIDToken(audience)
             core.setOutput('id_token', id_token)
             core.info(`GitHub OIDC token length: ${id_token.length}`)
 
@@ -249,7 +204,7 @@ jobs:
             --insecure-skip-tls-verify=true apply -f config/example_webserver.yaml
           kubectl -v 6 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true get pods,deployments,services,hubhttproutes -n default
-          # Scenario: workload actually becomes ready on the joined node
+          # Scenario: workload actually becomes ready on a cluster node
           # (same step while the OIDC token is still fresh).
           kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true rollout status deployment/samplewebapp -n default --timeout=300s
@@ -277,14 +232,15 @@ jobs:
           {
             echo "## kubehubcli e2e pipeline"
             echo ""
-            echo "- kubehubcli ref: \`${KUBEHUBCLI_REF}\` (PR: ${{ inputs.kubehubcli_pr || 'n/a' }})"
             echo "- kubehubcli version: $(kubehubcli --version)"
             echo "- Cluster: \`${KUBEHUB_CLUSTER_NAME}\` (${{ steps.cluster.outputs.server }})"
+            echo "- VM provisioned: ${{ inputs.provision_vm }}"
             echo "- Cleanup skipped (env kept): ${{ inputs.skip_cleanup }}"
-            echo "- Scenarios passed: cluster create (reconcile+wait), node join, webserver apply+rollout"
+            echo "- Scenarios passed: cluster reconcile+wait, webserver apply+rollout"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Teardown policy: the cluster is KEPT across runs and reused
+      # Teardown policy (test pipeline only; skipped when
+      # provision_vm=false): the cluster is KEPT across runs and reused
       # (next run reconciles/waits on it); only the node is deleted and
       # the VM recreated each run. Automation always tears down
       # node+VM (always(), including after failure/cancellation) unless
@@ -295,7 +251,7 @@ jobs:
       # (|| true) so they never mask the original job result; a
       # leftover VM is removed by the next run's pre-clean step.
       - name: Delete node and VM (keep cluster)
-        if: ${{ !inputs.skip_cleanup && always() }}
+        if: ${{ inputs.provision_vm && !inputs.skip_cleanup && always() }}
         run: |
           instabox exec "$VM_NAME" --timeout 300 --stream \
             --env Kubehub_TOKEN="$Kubehub_TOKEN" \
