@@ -154,6 +154,23 @@ jobs:
         env:
           INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
 
+      # Test mode only: the fresh cluster has no node until this VM
+      # joins it — without a node the workload can never become Ready
+      # (rollout check in the apply step would time out). Prod's real
+      # cluster already has nodes, and provision_vm=false skips this.
+      # --yes skips kubehubcli's interactive confirmation prompt (no TTY in CI).
+      # --timeout 600 is the instabox exec maximum; joining installs node software.
+      - name: Join VM to Kubehub cluster
+        if: inputs.provision_vm
+        run: |
+          instabox exec "$VM_NAME" --timeout 600 --stream \
+            --env Kubehub_TOKEN="$Kubehub_TOKEN" \
+            --env KUBEHUB_CLUSTER_NAME="$KUBEHUB_CLUSTER_NAME" \
+            -- bash -lc 'sudo kubehubcli node join --cluster "$KUBEHUB_CLUSTER_NAME" --device-mode --token "$Kubehub_TOKEN" --yes'
+        env:
+          INSTABOX_API_KEY: ${{ secrets.Instabox_TOKEN }}
+          Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
+
       - name: Sleep for 2 minutes
         if: inputs.provision_vm
         run: |
