@@ -17,6 +17,10 @@ on:
         description: 'GitHub user bound to cluster-admin in the reconciled cluster (test: github:test:<repo>, prod: github:prod:<repo>); substituted into cluster_spec.json so each pipeline binds only its own user'
         type: string
         required: true
+      cni:
+        description: 'CNI plugin rendered into spec.network.cni (test: flannel — instabox VM does not work with cilium; prod: cilium)'
+        type: string
+        required: true
       vm_name:
         description: 'VM name (only used when provision_vm is true)'
         type: string
@@ -46,6 +50,10 @@ env:
   # cluster_spec.json at reconcile time (same sed render as above).
   # Test binds only its github:test:... user, prod only github:prod:...
   KUBEHUB_RBAC_SUBJECT: ${{ inputs.rbac_subject }}
+  # CNI rendered into spec.network.cni: the instabox VM used by the test
+  # pipeline does not work with cilium, so test passes flannel; prod's
+  # real cluster uses cilium.
+  KUBEHUB_CNI: ${{ inputs.cni }}
 
 jobs:
   pipeline:
@@ -111,9 +119,10 @@ jobs:
         run: |
           # .github/workflows/data/cluster_spec.json templates
           # .metadata.name as ${KUBEHUB_CLUSTER_NAME}, the OIDC
-          # audience as ${KUBEHUB_OIDC_AUDIENCE} and the RBAC subject as
-          # ${KUBEHUB_RBAC_SUBJECT}; render all three from the inputs/env.
-          sed "s|\${KUBEHUB_CLUSTER_NAME}|${KUBEHUB_CLUSTER_NAME}|g; s|\${KUBEHUB_OIDC_AUDIENCE}|${KUBEHUB_OIDC_AUDIENCE}|g; s|\${KUBEHUB_RBAC_SUBJECT}|${KUBEHUB_RBAC_SUBJECT}|g" \
+          # audience as ${KUBEHUB_OIDC_AUDIENCE}, the RBAC subject as
+          # ${KUBEHUB_RBAC_SUBJECT} and network.cni as ${KUBEHUB_CNI};
+          # render all from the inputs/env above.
+          sed "s|\${KUBEHUB_CLUSTER_NAME}|${KUBEHUB_CLUSTER_NAME}|g; s|\${KUBEHUB_OIDC_AUDIENCE}|${KUBEHUB_OIDC_AUDIENCE}|g; s|\${KUBEHUB_RBAC_SUBJECT}|${KUBEHUB_RBAC_SUBJECT}|g; s|\${KUBEHUB_CNI}|${KUBEHUB_CNI}|g" \
             .github/workflows/data/cluster_spec.json > /tmp/cluster_spec.json
           # --reconcile: on 409 (cluster already exists) merge the spec
           # onto it. --wait -o json (kubehubcli >= v0.6.5): poll until

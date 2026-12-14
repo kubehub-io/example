@@ -9,7 +9,7 @@
         "podCIDR": "10.10.0.0/16",
         "serviceCIDR": "10.20.0.0/16",
         "kubeDNSServiceIP": "10.20.0.10",
-        "cni": "cilium"
+        "cni": "${KUBEHUB_CNI}"
       },
       "storageProfile": {
         "backend": "local-path-provisioner"

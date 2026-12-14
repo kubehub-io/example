@@ -25,6 +25,7 @@ jobs:
     with:
       cluster_name: cluster-e2e-${{ github.run_number }}
       rbac_subject: github:test:${{ github.repository }}
+      cni: flannel
       vm_name: vm-e2e-${{ github.run_number }}
       provision_vm: true
     secrets:

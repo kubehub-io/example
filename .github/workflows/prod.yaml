@@ -19,6 +19,7 @@ jobs:
     with:
       cluster_name: ${{ secrets.CLUSTER_NAME }}
       rbac_subject: github:prod:${{ github.repository }}
+      cni: cilium
       provision_vm: false
     secrets:
       Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
