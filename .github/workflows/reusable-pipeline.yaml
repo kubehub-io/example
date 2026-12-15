@@ -231,9 +231,9 @@ jobs:
           kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true get pods -A -o wide \
             || echo "::warning::kubectl get pods -A failed"
-          kubectl -v 6 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
+          kubectl -v 4 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true apply -f config/example_webserver.yaml
-          kubectl -v 6 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
+          kubectl -v 4 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true -n example-webapp get pods,deployments,services,hubhttproutes
           # Scenario: workload actually becomes ready on a cluster node
           # (same step while the OIDC token is still fresh).
@@ -253,7 +253,7 @@ jobs:
               --insecure-skip-tls-verify=true -n example-webapp get pods -o wide
             exit 1
           fi
-          webAppHostName=$(kubectl -n example-webapp get hubhttproute/webserver -o jsonpath='{.status.hostname}')
+          webAppHostName=$(kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" --insecure-skip-tls-verify=true -n example-webapp  get hubhttproute/webserver -o jsonpath='{.status.hostname}')
           echo "webAppHostName=${webAppHostName}" >> "$GITHUB_OUTPUT"
           echo "userwebapp rollout ready"
         env:
