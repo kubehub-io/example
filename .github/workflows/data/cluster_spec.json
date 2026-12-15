@@ -31,7 +31,7 @@
             "name": "github-integration",
             "issuer": {
               "url": "https://token.actions.githubusercontent.com", 
-              "audiences": ["${KUBEHUB_OIDC_AUDIENCE}"],
+              "audiences": ["${KUBERNETES_OIDC_AUDIENCE}"],
               "audienceMatchPolicy": "MatchAny"
             },
             "claimValidationRules": [
