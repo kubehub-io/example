@@ -260,6 +260,11 @@ jobs:
           ID_TOKEN: ${{ steps.k8stoken.outputs.id_token }}
           KUBEHUB_API_SERVER: ${{ steps.cluster.outputs.server }}
 
+      - name: Sleep for 2 minutes # for app/dns to be ready
+        run: |
+          echo "Sleeping for 2 minutes"
+          sleep 120
+
       - name: Get Token For WebApp(HubHttpRoute JWTAuth)
         uses: actions/github-script@v9
         id: appToken
