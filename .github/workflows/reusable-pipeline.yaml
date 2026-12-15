@@ -292,7 +292,9 @@ jobs:
           echo "::add-mask::$APP_TOKEN"
           curl -i https://${{ steps.deploy.outputs.webAppHostName }}/ \
             || echo "::warning::GET / on ${{ steps.deploy.outputs.webAppHostName }} failed (curl exit $?)"
-          curl -i -H "Authorization: Bearer $APP_TOKEN" https://${{ steps.deploy.outputs.webAppHostName }}/jwt-protected \
+          curl -i https://${{ steps.deploy.outputs.webAppHostName }}/jwt-protected/ \
+            || echo "::warning::GET /jwt-protected on ${{ steps.deploy.outputs.webAppHostName }} failed (curl exit $?)"
+          curl -i -H "Authorization: Bearer $APP_TOKEN" https://${{ steps.deploy.outputs.webAppHostName }}/jwt-protected/ \
             || echo "::warning::GET /jwt-protected on ${{ steps.deploy.outputs.webAppHostName }} failed (curl exit $?)"
         env:
           APP_TOKEN: ${{ steps.appToken.outputs.id_token }}
