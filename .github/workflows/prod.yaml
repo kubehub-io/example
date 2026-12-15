@@ -15,6 +15,9 @@ permissions:
 
 jobs:
   prod:
+    # Belt-and-suspenders on top of the push branch filter: never run
+    # prod from a feature/PR branch push, only from main or manual dispatch.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     uses: ./.github/workflows/reusable-pipeline.yaml
     with:
       cluster_name: ${{ secrets.CLUSTER_NAME }}
