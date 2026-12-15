@@ -10,9 +10,10 @@ on:
   workflow_call:
     inputs:
       cluster_name:
-        description: 'Cluster to reconcile: test passes a fresh numbered name per run, prod passes the CLUSTER_NAME secret value (persistent cluster)'
+        description: 'Cluster to reconcile: test passes a fresh numbered name per run; prod leaves this empty and the CLUSTER_NAME secret (passed via secrets:) is used instead — the secrets context is not allowed in a caller with: block, only in the secrets: mapping'
         type: string
-        required: true
+        required: false
+        default: ''
       rbac_subject:
         description: 'GitHub user bound to cluster-admin in the reconciled cluster (test: github:test:<repo>, prod: github:prod:<repo>); substituted into cluster_spec.json so each pipeline binds only its own user'
         type: string
@@ -35,10 +36,13 @@ on:
         required: true
       Instabox_TOKEN:
         required: false
+      CLUSTER_NAME:
+        required: false
 
 env:
-  # Cluster to reconcile (see cluster_name input above).
-  KUBEHUB_CLUSTER_NAME: ${{ inputs.cluster_name }}
+  # Cluster to reconcile: cluster_name input if given (test), else the
+  # CLUSTER_NAME secret passed via secrets: (prod).
+  KUBEHUB_CLUSTER_NAME: ${{ inputs.cluster_name || secrets.CLUSTER_NAME }}
   # Only set when provision_vm is true (test); empty in prod.
   VM_NAME: ${{ inputs.vm_name }}
   # Single source of truth for the GitHub OIDC audience: substituted into
@@ -72,8 +76,8 @@ jobs:
             echo "::error::Secret Kubehub_TOKEN is not set"
             missing=1
           fi
-          if [ -z "${{ inputs.cluster_name }}" ]; then
-            echo "::error::cluster_name input is empty"
+          if [ -z "$KUBEHUB_CLUSTER_NAME" ]; then
+            echo "::error::No cluster name: cluster_name input and CLUSTER_NAME secret are both empty"
             missing=1
           fi
           if [ "${{ inputs.provision_vm }}" = "true" ] && [ -z "${{ secrets.Instabox_TOKEN }}" ]; then
