@@ -1,47 +1,226 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: example-webapp
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx-config
+  namespace: example-webapp
+data:
+  # have to introduce this configmap since nonRoot user error on /var/cache/nginx
+  nginx.conf: | 
+    worker_processes auto;
+    pid /tmp/nginx.pid;
+
+    error_log /dev/stderr warn;
+
+    events {
+      worker_connections 1024;
+    }
+
+    http {
+      include /etc/nginx/mime.types;
+      default_type application/octet-stream;
+
+      access_log /dev/stdout;
+
+      client_body_temp_path /tmp/client_temp;
+      proxy_temp_path       /tmp/proxy_temp;
+      fastcgi_temp_path     /tmp/fastcgi_temp;
+      uwsgi_temp_path       /tmp/uwsgi_temp;
+      scgi_temp_path        /tmp/scgi_temp;
+
+      server {
+        listen 8080;
+        server_name _;
+
+        add_header X-Pod-Name $hostname always;
+
+        root /usr/share/nginx/html;
+        index index.html;
+      }
+    }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx-content
+  namespace: example-webapp
+data:
+  index.html: |
+    <!DOCTYPE html>
+    <html>
+    <head><title>Nginx Demo</title></head>
+    <body>
+      <h1>Welcome to Nginx</h1>
+      <p>This is a public page. No authentication required.</p>
+      <ul>
+        <li><a href="/browser-protected/">Browser Auth Protected</a></li>
+        <li><a href="/jwt-protected/">JWT Protected</a></li>
+      </ul>
+    </body>
+    </html>
+
+  browser-protected-index.html: |
+    <!DOCTYPE html>
+    <html>
+    <head><title>Browser Auth Protected</title></head>
+    <body>
+      <h1>Browser Authentication Protected</h1>
+      <p>You have successfully accessed the browser-auth-protected page.</p>
+      <p>Expected authentication: OIDC / Browser Login.</p>
+    </body>
+    </html>
+
+  jwt-protected-index.html: |
+    <!DOCTYPE html>
+    <html>
+    <head><title>JWT Protected</title></head>
+    <body>
+      <h1>JWT Protected</h1>
+      <p>You have successfully accessed the JWT-protected page.</p>
+      <p>Expected authentication: Bearer JWT.</p>
+    </body>
+    </html>
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: samplewebapp
-  namespace: default
+  name: webserver
+  namespace: example-webapp
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: samplewebapp
+      app: userwebapp
   template:
     metadata:
       labels:
-        app: samplewebapp
+        app: userwebapp
+      annotations:
+        logging.kubehub.io/enabled: "true"
+        metrics.kubehub.io/enabled: "true"
     spec:
+      dnsPolicy: ClusterFirst
       containers:
-        - name: nginx
-          image: nginx
-          ports:
-            - containerPort: 80
+      - name: nginx
+        image: nginx
+        volumeMounts:
+        - name: nginx-content
+          mountPath: /usr/share/nginx/html
+          readOnly: true
+        - name: nginx-config
+          mountPath: /etc/nginx/nginx.conf
+          subPath: nginx.conf
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+        securityContext:
+          runAsUser: 1000
+          runAsNonRoot: true
+          readOnlyRootFilesystem: true
+      volumes:
+      - name: nginx-config
+        configMap:
+          name: nginx-config
+      - name: tmp
+        emptyDir: {}
+      - name: nginx-content
+        configMap:
+          name: nginx-content
+          items:
+          - key: index.html
+            path: index.html
+          - key: browser-protected-index.html
+            path: browser-protected/index.html
+          - key: jwt-protected-index.html
+            path: jwt-protected/index.html
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: samplewebapp
-  namespace: default
+  name: webserver
+  namespace: example-webapp
 spec:
   ports:
-    - port: 80
-      targetPort: 80
+  - name: http
+    protocol: TCP
+    port: 80
+    targetPort: 8080
   selector:
-    app: samplewebapp
+    app: userwebapp
+  type: ClusterIP
 ---
 apiVersion: gateway.kubehub.io/v1alpha1
 kind: HubHttpRoute
 metadata:
-  name: samplewebapp
-  namespace: default
+  name: webserver
+  namespace: example-webapp
 spec:
   rules:
-    - matches:
-        - path:
-            type: PathPrefix
-            value: /
-      backendRefs:
-        - name: samplewebapp
-          port: 80
+
+  # default page, no auth
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    filters:
+    - type: RequestHeaderModifier
+      requestHeaderModifier:
+        set:
+        - name: x-forwarded-by
+          value: kubehub
+    - type: ResponseHeaderModifier
+      responseHeaderModifier:
+        add:
+        - name: x-routed-by
+          value: kubehub
+    backendRefs:
+    - name: webserver
+      port: 80
+
+  # browserAuth protected page (mostly webApps)
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /browser-protected
+    backendRefs:
+    - name: webserver
+      port: 80
+    filters:
+    - type: BrowserAuth
+      browserAuth: # 1. this is SinglePageApplication registered in Entra, no secret required. 2. you do need register redirect_url before it works.
+        issuer: https://login.microsoftonline.com/e1937bb2-3ee5-4f63-9446-461878bfdc63/v2.0
+        scopes:
+        - openid
+        - profile
+        - email
+        clientID: fe8943a4-ed9a-4ece-a8b5-5e7a2006baf1
+        claimValidationRule: "true"
+        headersToServer:
+        - celValue: claims.preferred_username
+          ensure: Present
+          name: X-Auth-User
+        - celValue: 'has(claims.email) ? claims.email : '''''
+          ensure: Present
+          name: X-Auth-Email
+        - celValue: 'has(claims.groups) ? claims.groups : '''''
+          ensure: Present
+          name: X-Auth-Groups
+
+  # JWT protected page (mostly for backend API)
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /jwt-protected
+    filters:
+    - type: JWTAuth
+      jwtAuth:
+        issuerUrl: "https://token.actions.githubusercontent.com"
+        audience: GithubActionWebApp # this need to be the same when you invoke core.getIDToken(audience)
+        claimValidationRule: "claims.repository == 'kubehub-io/example'"
+    backendRefs:
+    - name: webserver
+      port: 80

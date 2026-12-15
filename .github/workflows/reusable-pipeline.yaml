@@ -3,7 +3,7 @@ name: reusable-pipeline
 # Reusable pipeline behind test.yaml (PRs: fresh numbered cluster + VM)
 # and prod.yaml (main: persistent CLUSTER_NAME cluster, no VM ops).
 # Callers must grant: contents: read (checkout) and id-token: write
-# (minting a GitHub OIDC token for KUBEHUB_OIDC_AUDIENCE, used below as
+# (minting a GitHub OIDC token for KUBERNETES_OIDC_AUDIENCE, used below as
 # the kubectl bearer token).
 
 on:
@@ -45,7 +45,7 @@ env:
   # cluster_spec.json's issuer audiences at reconcile time (same sed
   # render as the cluster name) and passed to core.getIDToken() below,
   # so the two can never mismatch. Change only here.
-  KUBEHUB_OIDC_AUDIENCE: kubehub-example
+  KUBERNETES_OIDC_AUDIENCE: GithubActionKubernetes
   # RBAC subject bound to cluster-admin: substituted into
   # cluster_spec.json at reconcile time (same sed render as above).
   # Test binds only its github:test:... user, prod only github:prod:...
@@ -54,7 +54,8 @@ env:
   # pipeline does not work with cilium, so test passes flannel; prod's
   # real cluster uses cilium.
   KUBEHUB_CNI: ${{ inputs.cni }}
-
+  # 
+  WebApp_OIDC_AUDIENCE: GithubActionWebApp
 jobs:
   pipeline:
     name: Pipeline
@@ -119,10 +120,10 @@ jobs:
         run: |
           # .github/workflows/data/cluster_spec.json templates
           # .metadata.name as ${KUBEHUB_CLUSTER_NAME}, the OIDC
-          # audience as ${KUBEHUB_OIDC_AUDIENCE}, the RBAC subject as
+          # audience as ${KUBERNETES_OIDC_AUDIENCE}, the RBAC subject as
           # ${KUBEHUB_RBAC_SUBJECT} and network.cni as ${KUBEHUB_CNI};
           # render all from the inputs/env above.
-          sed "s|\${KUBEHUB_CLUSTER_NAME}|${KUBEHUB_CLUSTER_NAME}|g; s|\${KUBEHUB_OIDC_AUDIENCE}|${KUBEHUB_OIDC_AUDIENCE}|g; s|\${KUBEHUB_RBAC_SUBJECT}|${KUBEHUB_RBAC_SUBJECT}|g; s|\${KUBEHUB_CNI}|${KUBEHUB_CNI}|g" \
+          sed "s|\${KUBEHUB_CLUSTER_NAME}|${KUBEHUB_CLUSTER_NAME}|g; s|\${KUBERNETES_OIDC_AUDIENCE}|${KUBERNETES_OIDC_AUDIENCE}|g; s|\${KUBEHUB_RBAC_SUBJECT}|${KUBEHUB_RBAC_SUBJECT}|g; s|\${KUBEHUB_CNI}|${KUBEHUB_CNI}|g" \
             .github/workflows/data/cluster_spec.json > /tmp/cluster_spec.json
           # --reconcile: on 409 (cluster already exists) merge the spec
           # onto it. --wait -o json (kubehubcli >= v0.6.5): poll until
@@ -194,16 +195,16 @@ jobs:
           sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
           kubectl version --client
 
-      - name: Get Id Token
+      - name: Get Token For Kubernetes
         uses: actions/github-script@v9
-        id: idtoken
+        id: k8stoken
         env:
-          KUBEHUB_OIDC_AUDIENCE: ${{ env.KUBEHUB_OIDC_AUDIENCE }}
+          KUBERNETES_OIDC_AUDIENCE: ${{ env.KUBERNETES_OIDC_AUDIENCE }}
         with:
           script: |
-            const audience = process.env.KUBEHUB_OIDC_AUDIENCE
+            const audience = process.env.KUBERNETES_OIDC_AUDIENCE
             if (!audience) {
-              throw new Error('KUBEHUB_OIDC_AUDIENCE env var is not set')
+              throw new Error('KUBERNETES_OIDC_AUDIENCE env var is not set')
             }
             core.info(`Requesting GitHub OIDC token for audience: ${audience}`)
             const id_token = await core.getIDToken(audience)
@@ -214,19 +215,10 @@ jobs:
         id: tokenInspect
         uses: haitch/jwtInspector@v0.3.0
         with:
-          token: ${{ steps.idtoken.outputs.id_token }}
-
-      - name: Print token claims
-        run: |
-          echo "Issuer:     ${{ steps.tokenInspect.outputs.issuer }}"
-          echo "Subject:    ${{ steps.tokenInspect.outputs.subject }}"
-          echo "Audience:   ${{ steps.tokenInspect.outputs.audience }}"
-          echo "ref:        ${{ steps.tokenInspect.outputs.claim_ref }}"
-          echo "repository: ${{ steps.tokenInspect.outputs.claim_repository }}"
-          echo "event_name: ${{ steps.tokenInspect.outputs.claim_event_name }}"
-          echo "actor:      ${{ steps.tokenInspect.outputs.claim_actor }}"
+          token: ${{ steps.k8stoken.outputs.id_token }}
 
       - name: Apply example webserver
+        id: deploy
         run: |
           echo "::add-mask::$ID_TOKEN"
           # Diagnostics before applying (non-fatal: the namespaced binding
@@ -239,32 +231,84 @@ jobs:
           kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true get pods -A -o wide \
             || echo "::warning::kubectl get pods -A failed"
-          kubectl -v 6 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
+          kubectl -v 4 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true apply -f config/example_webserver.yaml
-          kubectl -v 6 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
-            --insecure-skip-tls-verify=true get pods,deployments,services,hubhttproutes -n default
+          kubectl -v 4 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
+            --insecure-skip-tls-verify=true -n example-webapp get pods,deployments,services,hubhttproutes
           # Scenario: workload actually becomes ready on a cluster node
           # (same step while the OIDC token is still fresh).
           kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
-            --insecure-skip-tls-verify=true rollout status deployment/samplewebapp -n default --timeout=300s
+            --insecure-skip-tls-verify=true -n example-webapp rollout status deployment/webserver --timeout=300s
           READY=""
           for _ in $(seq 1 30); do
             READY="$(kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
-              --insecure-skip-tls-verify=true get pods -n default -l app=samplewebapp \
+              --insecure-skip-tls-verify=true -n example-webapp get pods -l app=userwebapp \
               -o jsonpath='{.items[0].status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
             [ "$READY" = "True" ] && break
             sleep 10
           done
           if [ "$READY" != "True" ]; then
-            echo "::error::samplewebapp pod did not become Ready (last state: ${READY:-unknown})"
+            echo "::error::userwebapp pod did not become Ready (last state: ${READY:-unknown})"
             kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
-              --insecure-skip-tls-verify=true get pods -n default -o wide
+              --insecure-skip-tls-verify=true -n example-webapp get pods -o wide
             exit 1
           fi
-          echo "samplewebapp rollout ready"
+          webAppHostName=$(kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" --insecure-skip-tls-verify=true -n example-webapp  get hubhttproute/webserver -o jsonpath='{.status.hostname}')
+          echo "webAppHostName=${webAppHostName}" >> "$GITHUB_OUTPUT"
+          echo "userwebapp rollout ready"
         env:
-          ID_TOKEN: ${{ steps.idtoken.outputs.id_token }}
+          ID_TOKEN: ${{ steps.k8stoken.outputs.id_token }}
           KUBEHUB_API_SERVER: ${{ steps.cluster.outputs.server }}
+
+      - name: Sleep for 2 minutes # for app/dns to be ready
+        run: |
+          echo "Sleeping for 2 minutes"
+          sleep 120
+
+      - name: Get Token For WebApp(HubHttpRoute JWTAuth)
+        uses: actions/github-script@v9
+        id: appToken
+        env:
+          WebApp_OIDC_AUDIENCE: ${{ env.WebApp_OIDC_AUDIENCE }}
+        with:
+          script: |
+            const audience = process.env.WebApp_OIDC_AUDIENCE
+            if (!audience) {
+              throw new Error('WebApp_OIDC_AUDIENCE env var is not set')
+            }
+            core.info(`Requesting GitHub OIDC token for audience: ${audience}`)
+            const id_token = await core.getIDToken(audience)
+            core.setOutput('id_token', id_token)
+            core.info(`GitHub OIDC token length: ${id_token.length}`)
+
+      - name: Token Inspect
+        id: tokenInspectApp
+        uses: haitch/jwtInspector@v0.3.0
+        with:
+          token: ${{ steps.appToken.outputs.id_token }}
+
+      # Diagnostic reachability checks only: never fail the job if a
+      # curl fails (e.g. route not yet propagated) — warn and continue
+      # so the second curl runs too. The /jwt-protected request carries
+      # the WebApp-audience OIDC token acquired above (HubHttpRoute
+      # JWTAuth validates it); the public / request sends no token.
+      - name: Test Webapp reachable
+        run: |
+          echo "::add-mask::$APP_TOKEN"
+
+          # root page, no auth required
+          curl -i https://${{ steps.deploy.outputs.webAppHostName }}/ \
+            || echo "::warning::GET / on ${{ steps.deploy.outputs.webAppHostName }} failed (curl exit $?)"
+
+          # jwt-protected page, expecting a 403
+          curl -i https://${{ steps.deploy.outputs.webAppHostName }}/jwt-protected/ \
+            || echo "::warning::GET /jwt-protected on ${{ steps.deploy.outputs.webAppHostName }} failed (curl exit $?)"
+
+          # jwt-protected page, request with correct token, expecting a 200
+          curl -i -H "Authorization: Bearer $APP_TOKEN" https://${{ steps.deploy.outputs.webAppHostName }}/jwt-protected/ \
+            || echo "::warning::GET /jwt-protected on ${{ steps.deploy.outputs.webAppHostName }} failed (curl exit $?)"
+        env:
+          APP_TOKEN: ${{ steps.appToken.outputs.id_token }}
 
       - name: Write job summary
         run: |
@@ -306,26 +350,15 @@ jobs:
 
       # Test clusters are numbered per run and never reused, so delete
       # this run's cluster at teardown or they leak against the owner's
-      # cluster quota. The CLI has no cluster-delete command, so use the
-      # API directly: DELETE /apis/v202611/clusters/{name} with the
-      # cluster's etag in If-Match and forceDelete=true (bypasses the
-      # node/app-ingress deletion checks). Best-effort like the teardown
-      # above. Test only (provision_vm=true); prod's cluster is never
-      # deleted. Cleanup is unconditional in test mode (always()).
+      # cluster quota. `kubehubcli cluster delete` (v0.6.7+) fetches the
+      # etag and deletes with If-Match itself. Best-effort like the
+      # teardown above, so it never masks the original job result.
+      # Test only (provision_vm=true); prod's cluster is never deleted.
+      # Cleanup is unconditional in test mode (always()).
       - name: Delete test cluster
         if: ${{ inputs.provision_vm && always() }}
         run: |
-          etag="$(curl -fsSL -H "Authorization: Bearer $Kubehub_TOKEN" \
-            "https://api.kubehub.io/apis/v202611/clusters/${KUBEHUB_CLUSTER_NAME}" \
-            | jq -r '.metadata.etag // empty' || true)"
-          if [ -z "$etag" ]; then
-            echo "::warning::Could not read etag for cluster $KUBEHUB_CLUSTER_NAME; skipping delete"
-            exit 0
-          fi
-          curl -fsSL -X DELETE \
-            -H "Authorization: Bearer $Kubehub_TOKEN" \
-            -H "If-Match: ${etag}" \
-            "https://api.kubehub.io/apis/v202611/clusters/${KUBEHUB_CLUSTER_NAME}?forceDelete=true" || true
-          echo "Deleted test cluster $KUBEHUB_CLUSTER_NAME"
+          kubehubcli cluster delete --cluster "$KUBEHUB_CLUSTER_NAME" --token "$Kubehub_TOKEN" \
+            || echo "::warning::Failed to delete test cluster $KUBEHUB_CLUSTER_NAME (may leak quota)"
         env:
           Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
