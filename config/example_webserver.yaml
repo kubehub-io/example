@@ -198,6 +198,7 @@ spec:
         - profile
         - email
         clientID: fe8943a4-ed9a-4ece-a8b5-5e7a2006baf1
+        claimValidationRule: "true"
         headersToServer:
         - celValue: claims.preferred_username
           ensure: Present
