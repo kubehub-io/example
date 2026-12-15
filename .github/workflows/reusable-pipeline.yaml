@@ -295,10 +295,16 @@ jobs:
       - name: Test Webapp reachable
         run: |
           echo "::add-mask::$APP_TOKEN"
+
+          # root page, no auth required
           curl -i https://${{ steps.deploy.outputs.webAppHostName }}/ \
             || echo "::warning::GET / on ${{ steps.deploy.outputs.webAppHostName }} failed (curl exit $?)"
+
+          # jwt-protected page, expecting a 403
           curl -i https://${{ steps.deploy.outputs.webAppHostName }}/jwt-protected/ \
             || echo "::warning::GET /jwt-protected on ${{ steps.deploy.outputs.webAppHostName }} failed (curl exit $?)"
+
+          # jwt-protected page, request with correct token, expecting a 200
           curl -i -H "Authorization: Bearer $APP_TOKEN" https://${{ steps.deploy.outputs.webAppHostName }}/jwt-protected/ \
             || echo "::warning::GET /jwt-protected on ${{ steps.deploy.outputs.webAppHostName }} failed (curl exit $?)"
         env:
