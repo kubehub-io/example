@@ -234,28 +234,28 @@ jobs:
           kubectl -v 6 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true apply -f config/example_webserver.yaml
           kubectl -v 6 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
-            --insecure-skip-tls-verify=true get pods,deployments,services,hubhttproutes -n default
+            --insecure-skip-tls-verify=true -n example-webapp get pods,deployments,services,hubhttproutes
           # Scenario: workload actually becomes ready on a cluster node
           # (same step while the OIDC token is still fresh).
           kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
-            --insecure-skip-tls-verify=true rollout status deployment/samplewebapp -n default --timeout=300s
+            --insecure-skip-tls-verify=true -n example-webapp rollout status deployment/webserver --timeout=300s
           READY=""
           for _ in $(seq 1 30); do
             READY="$(kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
-              --insecure-skip-tls-verify=true get pods -n default -l app=samplewebapp \
+              --insecure-skip-tls-verify=true -n example-webapp get pods -l app=userwebapp \
               -o jsonpath='{.items[0].status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
             [ "$READY" = "True" ] && break
             sleep 10
           done
           if [ "$READY" != "True" ]; then
-            echo "::error::samplewebapp pod did not become Ready (last state: ${READY:-unknown})"
+            echo "::error::userwebapp pod did not become Ready (last state: ${READY:-unknown})"
             kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
-              --insecure-skip-tls-verify=true get pods -n default -o wide
+              --insecure-skip-tls-verify=true -n example-webapp get pods -o wide
             exit 1
           fi
           webAppHostName=$(kubectl -n example-webapp get hubhttproute/webserver -o jsonpath='{.status.hostname}')
           echo "webAppHostName=${webAppHostName}" >> "$GITHUB_OUTPUT"
-          echo "samplewebapp rollout ready"
+          echo "userwebapp rollout ready"
         env:
           ID_TOKEN: ${{ steps.k8stoken.outputs.id_token }}
           KUBEHUB_API_SERVER: ${{ steps.cluster.outputs.server }}
