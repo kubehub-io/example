@@ -86,12 +86,12 @@ data:
     </html>
 ---
 apiVersion: apps/v1
-kind: DaemonSet
+kind: Deployment
 metadata:
   name: webserver
   namespace: example-webapp
-  annotations:
 spec:
+  replicas: 1
   selector:
     matchLabels:
       app: userwebapp
