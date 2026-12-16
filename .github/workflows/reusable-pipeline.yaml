@@ -141,7 +141,10 @@ jobs:
             cat /tmp/cluster.json
             exit 1
           fi
-          echo "Cluster public FQDN: $fqdn"
+          # Never print the cluster API URL in logs; mask it (and the bare
+          # FQDN) so any later accidental echo/tool output is scrubbed.
+          echo "::add-mask::${fqdn}"
+          echo "::add-mask::https://${fqdn}:6443"
           echo "server=https://${fqdn}:6443" >> "$GITHUB_OUTPUT"
         env:
           Kubehub_TOKEN: ${{ secrets.Kubehub_TOKEN }}
@@ -225,6 +228,7 @@ jobs:
         id: deploy
         run: |
           echo "::add-mask::$ID_TOKEN"
+          echo "::add-mask::$KUBEHUB_API_SERVER"
           # Diagnostics before applying (non-fatal: the namespaced binding
           # may not allow cluster-scoped node lists / all-namespace pods).
           echo "Cluster nodes:"
@@ -235,9 +239,9 @@ jobs:
           kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true get pods -A -o wide \
             || echo "::warning::kubectl get pods -A failed"
-          kubectl -v 4 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
+          kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true apply -f config/example_webserver.yaml
-          kubectl -v 4 --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
+          kubectl --server "$KUBEHUB_API_SERVER" --token "$ID_TOKEN" \
             --insecure-skip-tls-verify=true -n example-webapp get pods,deployments,services,hubhttproutes
           # Scenario: workload actually becomes ready on a cluster node
           # (same step while the OIDC token is still fresh).
@@ -320,7 +324,7 @@ jobs:
             echo "## kubehubcli e2e pipeline"
             echo ""
             echo "- kubehubcli version: $(kubehubcli --version)"
-            echo "- Cluster: \`${KUBEHUB_CLUSTER_NAME}\` (${{ steps.cluster.outputs.server }})"
+            echo "- Cluster: \`${KUBEHUB_CLUSTER_NAME}\`"
             echo "- VM provisioned: ${{ inputs.provision_vm }}"
             echo "- Cleanup: always (test cluster + VM deleted at teardown)"
             echo "- Scenarios passed: cluster reconcile+wait, webserver apply+rollout"
