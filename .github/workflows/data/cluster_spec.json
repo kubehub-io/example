@@ -42,7 +42,7 @@
             ],
             "claimMappings": {
               "username": {
-                "expression": "\"github:\" + (claims.ref == \"refs/heads/main\" ? \"prod\" : \"test\") + \":\" + claims.repository"
+                "expression": "\"github:\" + (claims.workflow == \"prod\" ? \"prod\" : \"test\") + \":\" + claims.repository"
               },
               "extra": [
                 {"key": "github-workflow/actor", "valueExpression": "claims.actor"},
