@@ -191,24 +191,19 @@ spec:
       port: 80
     filters:
     - type: BrowserAuth
-      browserAuth: # 1. this is SinglePageApplication registered in Entra, no secret required. 2. you do need register redirect_url before it works.
-        issuer: https://login.microsoftonline.com/e1937bb2-3ee5-4f63-9446-461878bfdc63/v2.0
-        scopes:
-        - openid
-        - profile
-        - email
-        clientID: fe8943a4-ed9a-4ece-a8b5-5e7a2006baf1
-        claimValidationRule: "true"
+      browserAuth:
+        claimValidationRule: 'true'
         headersToServer:
-        - celValue: claims.preferred_username
-          ensure: Present
-          name: X-Auth-User
-        - celValue: 'has(claims.email) ? claims.email : '''''
-          ensure: Present
-          name: X-Auth-Email
-        - celValue: 'has(claims.groups) ? claims.groups : '''''
-          ensure: Present
-          name: X-Auth-Groups
+          - celValue: claims.preferred_username
+            ensure: Present
+            name: X-Auth-User
+          - celValue: 'has(claims.email) ? claims.email : '''''
+            ensure: Present
+            name: X-Auth-Email
+          - celValue: 'has(claims.groups) ? claims.groups : '''''
+            ensure: Present
+            name: X-Auth-Groups
+        issuer: kubehub
 
   # JWT protected page (mostly for backend API)
   - matches:
