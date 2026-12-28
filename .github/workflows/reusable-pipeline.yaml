@@ -53,6 +53,10 @@ env:
   # RBAC subject bound to cluster-admin: substituted into
   # cluster_spec.json at reconcile time (same sed render as above).
   # Test binds only its github:test:... user, prod only github:prod:...
+  # The OIDC username mapping in cluster_spec.json derives the same
+  # suffix from claims.workflow (the caller workflow name), NOT
+  # claims.ref: a workflow_dispatch of test.yaml on main has
+  # ref=refs/heads/main but must still map to github:test:... .
   KUBEHUB_RBAC_SUBJECT: ${{ inputs.rbac_subject }}
   # CNI rendered into spec.network.cni: the instabox VM used by the test
   # pipeline does not work with cilium, so test passes flannel; prod's
